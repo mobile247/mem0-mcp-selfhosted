@@ -173,6 +173,11 @@ class OllamaToolLLM(OllamaLLM):
             "model": self.config.model,
             "messages": messages,
         }
+        # Newer thinking models (e.g. qwen3.5) ignore the /no_think text switch and
+        # can spend the whole num_predict budget thinking, leaving content empty.
+        # Ollama's API-level flag is honoured; non-thinking models accept False too.
+        if not think_enabled:
+            params["think"] = False
 
         # Handle JSON response format
         if is_json:

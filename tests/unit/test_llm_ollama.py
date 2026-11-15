@@ -428,6 +428,39 @@ class TestNoThinkInjection:
         last_user = [m for m in params["messages"] if m["role"] == "user"][-1]
         assert "/no_think" not in last_user["content"]
 
+    def test_think_false_sent_by_default(self, ollama_llm):
+        """API-level think=False is sent (models like qwen3.5 ignore /no_think)."""
+        mock_response = MagicMock()
+        mock_response.message.content = '{"facts": []}'
+        mock_response.message.tool_calls = None
+        ollama_llm.client.chat.return_value = mock_response
+
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("MEM0_OLLAMA_THINK", None)
+
+            ollama_llm.generate_response(
+                messages=[{"role": "user", "content": "extract facts"}],
+                response_format={"type": "json_object"},
+            )
+
+        assert ollama_llm.client.chat.call_args.kwargs["think"] is False
+
+    def test_think_not_sent_when_enabled_by_env_var(self, ollama_llm):
+        """MEM0_OLLAMA_THINK=true leaves the think flag to the model default."""
+        mock_response = MagicMock()
+        mock_response.message.content = '{"facts": []}'
+        mock_response.message.tool_calls = None
+        ollama_llm.client.chat.return_value = mock_response
+
+        with patch.dict("os.environ", {"MEM0_OLLAMA_THINK": "true"}, clear=False):
+            ollama_llm.generate_response(
+                messages=[{"role": "user", "content": "extract facts"}],
+                response_format={"type": "json_object"},
+            )
+
+        assert "think" not in ollama_llm.client.chat.call_args.kwargs
+
     def test_caller_messages_not_mutated(self, ollama_llm):
         """Original caller messages are NOT mutated by /no_think injection."""
         mock_response = MagicMock()
