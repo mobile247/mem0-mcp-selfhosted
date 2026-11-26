@@ -40,3 +40,9 @@ Self-hosted MCP server using `mem0ai` as a library. 11 tools (9 memory + 2 graph
 - `Memory.update()` uses `data=` parameter, not `text=`
 - Structured output support requires claude-opus-4/sonnet-4/haiku-4 models; older models fall back to JSON extraction
 - mem0ai's `sanitize_relationship_for_cypher()` has gaps (no hyphen handling, no leading-digit check) — `patch_graph_sanitizer()` wraps it at startup to ensure all relationship types match `^[a-zA-Z_][a-zA-Z0-9_]*$`
+- Ollama thinking models (e.g. `qwen3.5`) ignore the `/no_think` text switch, think for ~90s and return empty extraction, so `add_memory` stores 0 memories. `llm_ollama.py` must also send the API-level `think=false` (skipped when `MEM0_OLLAMA_THINK=true`)
+
+## Running as an MCP server (uvx)
+
+- Pin the interpreter: `uvx --python 3.12 --from <repo> ...`. `uvx` ignores this repo's `.python-version` because Claude Code launches it from the user's project directory, so it picks the newest Python on PATH. On Python 3.15 the `kuzu` dependency (pulled in by `mem0ai[graph]`) has no wheel, its source build fails, and the client reports `Connection closed`
+- `uvx --from <repo>` runs whatever branch is checked out in the repo, so a fix on an unmerged branch disappears from the live server as soon as another branch is checked out

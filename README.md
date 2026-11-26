@@ -2,6 +2,8 @@
 
 <a href="https://glama.ai/mcp/servers/elvismdev/mem0-mcp-selfhosted"><img width="380" height="200" src="https://glama.ai/mcp/servers/elvismdev/mem0-mcp-selfhosted/badge?v=1" alt="mem0-mcp-selfhosted MCP server" /></a>
 
+> **Fork of [elvismdev/mem0-mcp-selfhosted](https://github.com/elvismdev/mem0-mcp-selfhosted)**, kept for my own use. It adds Ollama `think: false` support (thinking models like qwen3.5 otherwise store nothing), unitless `MEM0_OLLAMA_KEEP_ALIVE` values, and a pinned Python for `uvx`. It stays on `mem0ai<2.0.0`. All credit for the project goes to the original author.
+
 Self-hosted [mem0](https://github.com/mem0ai/mem0) MCP server for Claude Code. Run a complete memory server against self-hosted Qdrant + Neo4j + Ollama, with your choice of Anthropic (Claude) or Ollama as the main LLM.
 
 Uses the `mem0ai` package directly as a library, supports both Claude's OAT token and fully local Ollama setups, and exposes 11 MCP tools for full memory management.
@@ -28,12 +30,14 @@ Add the MCP server globally (available across all projects):
 ```bash
 claude mcp add --scope user --transport stdio mem0 \
   --env MEM0_USER_ID=your-user-id \
-  -- uvx --from git+https://github.com/elvismdev/mem0-mcp-selfhosted.git mem0-mcp-selfhosted
+  -- uvx --python 3.12 --from git+https://github.com/mobile247/mem0-mcp-selfhosted.git mem0-mcp-selfhosted
 ```
 
 All defaults work out of the box: Qdrant on `localhost:6333`, Ollama embeddings on `localhost:11434` with `bge-m3` (1024 dims). Override any default via `--env` (see [Configuration](#configuration)).
 
 `uvx` automatically downloads, installs, and runs the server in an isolated environment, no manual installation needed. Claude Code launches it on demand when the MCP connection starts.
+
+`--python 3.12` matters: `uvx` otherwise picks the newest Python on your PATH, and on Python 3.15 the `kuzu` dependency (from `mem0ai[graph]`) has no wheel, fails to build, and Claude Code reports `Connection closed`.
 
 The server auto-reads your OAT token from `~/.claude/.credentials.json`, no manual token configuration needed.
 
@@ -46,7 +50,7 @@ claude mcp add --scope user --transport stdio mem0 \
   --env MEM0_PROVIDER=ollama \
   --env MEM0_LLM_MODEL=qwen3:14b \
   --env MEM0_USER_ID=your-user-id \
-  -- uvx --from git+https://github.com/elvismdev/mem0-mcp-selfhosted.git mem0-mcp-selfhosted
+  -- uvx --python 3.12 --from git+https://github.com/mobile247/mem0-mcp-selfhosted.git mem0-mcp-selfhosted
 ```
 
 `MEM0_PROVIDER=ollama` cascades to both the main LLM and graph LLM providers. Same infrastructure defaults apply (Qdrant on `localhost:6333`, `bge-m3` embeddings). Per-service overrides (e.g. `MEM0_LLM_URL`, `MEM0_EMBED_URL`) still work when needed.
@@ -58,7 +62,7 @@ Or add it to a single project by creating `.mcp.json` in the project root:
   "mcpServers": {
     "mem0": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/elvismdev/mem0-mcp-selfhosted.git", "mem0-mcp-selfhosted"],
+      "args": ["--python", "3.12", "--from", "git+https://github.com/mobile247/mem0-mcp-selfhosted.git", "mem0-mcp-selfhosted"],
       "env": {
         "MEM0_PROVIDER": "ollama",
         "MEM0_LLM_MODEL": "qwen3:14b",
@@ -227,8 +231,8 @@ All configuration is via environment variables. Create a `.env` file or set them
 | `GOOGLE_API_KEY` | -- | Google API key (required for `gemini`/`gemini_split` graph providers) |
 | `MEM0_GRAPH_CONTRADICTION_LLM_PROVIDER` | `anthropic` | Contradiction LLM provider in `gemini_split` mode (`anthropic`, `anthropic_oat`, `ollama`) |
 | `MEM0_GRAPH_CONTRADICTION_LLM_MODEL` | _(provider-aware)_ | Contradiction model in `gemini_split` mode. Defaults to `claude-opus-4-6` for `anthropic`/`anthropic_oat` providers; inherits `MEM0_LLM_MODEL` for others. |
-| `MEM0_OLLAMA_KEEP_ALIVE` | `30m` | How long Ollama keeps the model in VRAM between calls (e.g., `1h`, `5m`). Prevents model unload during multi-call graph pipelines |
-| `MEM0_OLLAMA_THINK` | `false` | Set to `true` to re-enable qwen3 thinking mode (disabled by default to prevent `<think>` + `format:"json"` collision) |
+| `MEM0_OLLAMA_KEEP_ALIVE` | `30m` | How long Ollama keeps the model in VRAM between calls (e.g., `1h`, `5m`, or unitless seconds such as `300`; `-1` keeps it loaded indefinitely). Prevents model unload during multi-call graph pipelines |
+| `MEM0_OLLAMA_THINK` | `false` | Set to `true` to leave thinking to the model's default. When `false`, the server appends `/no_think` and sends Ollama's `think: false` API flag; newer thinking models such as qwen3.5 ignore `/no_think` alone and return empty extractions |
 
 ### Embedder
 
