@@ -580,6 +580,23 @@ class TestKeepAlive:
         params = ollama_llm.client.chat.call_args.kwargs
         assert params["keep_alive"] == "1h"
 
+    @pytest.mark.parametrize("raw,expected", [("-1", -1), ("300", 300), ("0", 0)])
+    def test_numeric_keep_alive_sent_as_int(self, ollama_llm, raw, expected):
+        """Unitless numbers are sent as ints; Ollama rejects them as strings."""
+        mock_response = MagicMock()
+        mock_response.message.content = "test"
+        mock_response.message.tool_calls = None
+        ollama_llm.client.chat.return_value = mock_response
+
+        with patch.dict("os.environ", {"MEM0_OLLAMA_KEEP_ALIVE": raw}, clear=False):
+            ollama_llm.generate_response(
+                messages=[{"role": "user", "content": "hello"}],
+            )
+
+        params = ollama_llm.client.chat.call_args.kwargs
+        assert params["keep_alive"] == expected
+        assert isinstance(params["keep_alive"], int)
+
 
 class TestRetryLogic:
     def test_retry_on_empty_string(self, ollama_llm):

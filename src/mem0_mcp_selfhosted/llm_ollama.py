@@ -6,7 +6,8 @@ or malformed JSON (caused by the documented <think> + format:"json"
 incompatibility — Ollama issues #10538, #10929, #10976).
 
 Defense layers (applied in order):
-  1. /no_think injection — suppresses qwen3 thinking tokens before API call
+  1. /no_think injection + think=false API flag — suppresses thinking tokens
+     (qwen3.5 and newer ignore /no_think alone)
   2. temperature=0, repeat_penalty=1.0 — deterministic structured output
   3. keep_alive — prevents model unload between sequential graph pipeline calls
   4. Think-tag stripping — removes leaked <think> blocks from response content
@@ -200,7 +201,14 @@ class OllamaToolLLM(OllamaLLM):
         params["options"] = options
 
         # Layer 3: keep_alive
-        keep_alive = env("MEM0_OLLAMA_KEEP_ALIVE", "30m")
+        keep_alive: str | int = env("MEM0_OLLAMA_KEEP_ALIVE", "30m")
+        # Env vars are strings, but Ollama's duration parser rejects unitless
+        # strings ("-1", "300": "missing unit in duration"). Bare numbers are
+        # seconds (-1 = keep loaded forever) and must be sent as ints.
+        try:
+            keep_alive = int(keep_alive)
+        except ValueError:
+            pass
         params["keep_alive"] = keep_alive
 
         # Pass tools to Ollama (restored from upstream PR #3241)
