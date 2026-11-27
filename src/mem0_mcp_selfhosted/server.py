@@ -97,6 +97,10 @@ def _init_memory() -> Any:
     # Patch mem0ai's relationship sanitizer before Memory init
     patch_graph_sanitizer()
     patch_gemini_parse_response()
+    if config_dict.get("llm", {}).get("provider") == "ollama":
+        from mem0_mcp_selfhosted.llm_ollama import patch_update_step_capture
+
+        patch_update_step_capture()
 
     # Initialize Memory
     from mem0 import Memory

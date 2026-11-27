@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -708,3 +709,111 @@ class TestRetryLogic:
         )
 
         assert ollama_llm.client.chat.call_count == 1
+
+
+class TestUpdateStepFallback:
+    """mem0's update step must not silently drop facts when the JSON is unusable."""
+
+    @pytest.fixture
+    def captured(self, monkeypatch):
+        """Install the capture patch over a stub prompt builder."""
+        import mem0.memory.main as mem0_main
+
+        from mem0_mcp_selfhosted import llm_ollama
+
+        seen = {}
+
+        def fake_builder(retrieved_old_memory_dict, response_content, custom_update_memory_prompt=None):
+            seen["old"] = retrieved_old_memory_dict
+            return f"UPDATE PROMPT {retrieved_old_memory_dict!r} {response_content!r}"
+
+        monkeypatch.setattr(mem0_main, "get_update_memory_messages", fake_builder)
+        monkeypatch.setattr(llm_ollama._update_step, "prompt", None, raising=False)
+        monkeypatch.setattr(llm_ollama._update_step, "facts", None, raising=False)
+        llm_ollama.patch_update_step_capture()
+        return mem0_main, seen
+
+    def _respond(self, ollama_llm, *contents, done_reason="length"):
+        responses = []
+        for c in contents:
+            r = MagicMock()
+            r.message.content = c
+            r.message.tool_calls = None
+            r.done_reason = done_reason
+            responses.append(r)
+        ollama_llm.client.chat.side_effect = responses
+
+    def test_patch_is_idempotent(self, captured):
+        from mem0_mcp_selfhosted import llm_ollama
+
+        mem0_main, _ = captured
+        first = mem0_main.get_update_memory_messages
+        llm_ollama.patch_update_step_capture()
+        assert mem0_main.get_update_memory_messages is first
+
+    def test_double_quotes_in_old_memories_are_replaced(self, captured):
+        """Unescaped quotes copied back by the model are what break the JSON."""
+        mem0_main, seen = captured
+        old = [{"id": "0", "text": 'billing blocked ("payments failed")'}]
+        mem0_main.get_update_memory_messages(old, ["new fact"])
+        assert seen["old"] == [{"id": "0", "text": "billing blocked ('payments failed')"}]
+        assert old[0]["text"] == 'billing blocked ("payments failed")', "caller's list mutated"
+
+    def test_invalid_json_falls_back_to_adding_facts_without_retry(self, captured, ollama_llm):
+        mem0_main, _ = captured
+        facts = ["Company 2 is a prod payroll company", "Company 5 is a prod payroll company"]
+        prompt = mem0_main.get_update_memory_messages([{"id": "0", "text": "old"}], facts)
+        self._respond(ollama_llm, '{"memory": [{"id": "0", "text": "old', "unused")
+
+        result = ollama_llm.generate_response(
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
+
+        assert json.loads(result) == {
+            "memory": [
+                {"id": "0", "text": facts[0], "event": "ADD"},
+                {"id": "1", "text": facts[1], "event": "ADD"},
+            ]
+        }
+        assert ollama_llm.client.chat.call_count == 1, "retry is pointless at temperature 0"
+
+    def test_valid_update_json_is_returned_unchanged(self, captured, ollama_llm):
+        mem0_main, _ = captured
+        prompt = mem0_main.get_update_memory_messages([], ["fact"])
+        good = '{"memory": [{"id": "0", "text": "fact", "event": "ADD"}]}'
+        self._respond(ollama_llm, good, done_reason="stop")
+
+        result = ollama_llm.generate_response(
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
+
+        assert json.loads(result) == json.loads(good)
+
+    def test_captured_facts_are_consumed_once(self, captured, ollama_llm):
+        """A second identical call must not reuse stale facts."""
+        mem0_main, _ = captured
+        prompt = mem0_main.get_update_memory_messages([], ["fact"])
+        self._respond(ollama_llm, "{broken", "{broken", "{broken")
+        messages = [{"role": "user", "content": prompt}]
+        fmt = {"type": "json_object"}
+
+        assert "ADD" in ollama_llm.generate_response(messages=messages, response_format=fmt)
+        second = ollama_llm.generate_response(messages=messages, response_format=fmt)
+        assert "ADD" not in second
+        assert ollama_llm.client.chat.call_count == 3  # second call used the normal retry
+
+    def test_other_json_calls_keep_normal_retry(self, captured, ollama_llm):
+        """Fact extraction and other JSON calls are untouched by the fallback."""
+        mem0_main, _ = captured
+        mem0_main.get_update_memory_messages([], ["fact"])  # stale capture for another prompt
+        self._respond(ollama_llm, "{broken", '{"facts": ["x"]}', done_reason="stop")
+
+        result = ollama_llm.generate_response(
+            messages=[{"role": "system", "content": "extract"}, {"role": "user", "content": "text"}],
+            response_format={"type": "json_object"},
+        )
+
+        assert json.loads(result) == {"facts": ["x"]}
+        assert ollama_llm.client.chat.call_count == 2

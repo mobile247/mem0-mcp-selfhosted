@@ -13,6 +13,9 @@ Defense layers (applied in order):
   4. Think-tag stripping — removes leaked <think> blocks from response content
   5. extract_json() — strips code fences / text prefixes from JSON responses
   6. Single retry — retries once on empty or invalid JSON
+  7. Update-step fallback — if mem0's memory-update step still returns
+     unusable JSON, the facts it was given are stored as ADD events
+     instead of being silently dropped (see patch_update_step_capture)
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from typing import Dict, List
 
 from mem0_mcp_selfhosted.env import env
@@ -27,6 +31,80 @@ from mem0_mcp_selfhosted.env import env
 from mem0.llms.ollama import OllamaLLM
 
 logger = logging.getLogger(__name__)
+
+# Per-thread record of the last prompt mem0 built for its memory-update step.
+# mem0 builds the prompt and calls the LLM in the same worker thread.
+_update_step = threading.local()
+
+
+def patch_update_step_capture() -> None:
+    """Record the facts mem0ai sends to its memory-update step.
+
+    After extracting facts, mem0 asks the LLM to return every related existing
+    memory plus the new facts as JSON with ADD/UPDATE/DELETE/NONE events. Local
+    models can fail to escape a double quote while copying an old memory back;
+    with ``format: "json"`` Ollama then only allows whitespace until
+    ``num_predict`` runs out. mem0 catches the JSON error and stores nothing,
+    so ``add_memory`` returns ``[]`` even for brand-new facts.
+
+    Capturing the facts lets ``OllamaToolLLM`` fall back to adding them as new
+    memories. Must be called before ``Memory.from_config()``.
+    """
+    try:
+        import mem0.memory.main as mem0_main
+    except ImportError:
+        logger.debug("mem0.memory.main not available — skipping update-step capture")
+        return
+
+    original = getattr(mem0_main, "get_update_memory_messages", None)
+    if original is None:
+        logger.debug("get_update_memory_messages not found — skipping update-step capture")
+        return
+    if getattr(original, "_mem0_mcp_capture", False):
+        return  # already patched
+
+    def capturing(retrieved_old_memory_dict, response_content, custom_update_memory_prompt=None):
+        # The model must copy old memories back inside JSON strings, and an
+        # unescaped double quote is the usual way it breaks. mem0 ignores the
+        # copied text for NONE/DELETE; for UPDATE only the quote style changes.
+        old_memories = [
+            {**m, "text": m["text"].replace('"', "'")}
+            if isinstance(m, dict) and isinstance(m.get("text"), str)
+            else m
+            for m in (retrieved_old_memory_dict or [])
+        ]
+        prompt = original(old_memories, response_content, custom_update_memory_prompt)
+        _update_step.prompt = prompt
+        _update_step.facts = [str(f) for f in (response_content or []) if str(f).strip()]
+        return prompt
+
+    capturing._mem0_mcp_capture = True
+    mem0_main.get_update_memory_messages = capturing
+    logger.info("Patched mem0 get_update_memory_messages for update-step fallback")
+
+
+def _take_update_step_facts(messages: List[Dict[str, str]]) -> List[str] | None:
+    """Return (and clear) captured facts if ``messages`` is mem0's update-step call."""
+    prompt = getattr(_update_step, "prompt", None)
+    if prompt is None or len(messages) != 1 or messages[0].get("content") != prompt:
+        return None
+    facts = getattr(_update_step, "facts", None)
+    _update_step.prompt = None
+    _update_step.facts = None
+    return facts or None
+
+
+def _get(response, key: str):
+    """Read a field from an Ollama response (dict or SDK object)."""
+    if isinstance(response, dict):
+        return response.get(key)
+    return getattr(response, key, None)
+
+
+def _facts_as_add_events(facts: List[str]) -> str:
+    return json.dumps(
+        {"memory": [{"id": str(i), "text": f, "event": "ADD"} for i, f in enumerate(facts)]}
+    )
 
 
 def extract_json(text: str) -> str:
@@ -148,7 +226,11 @@ class OllamaToolLLM(OllamaLLM):
           4. Think-tag stripping (in _parse_response)
           5. extract_json() (after _parse_response, JSON-mode only)
           6. Single retry on empty/invalid JSON (wraps the pipeline)
+          7. Update-step fallback: facts stored as ADD instead of dropped
         """
+        # Must run before messages are copied and modified below
+        update_step_facts = _take_update_step_facts(messages)
+
         # Copy messages to avoid mutating the caller's list
         messages = [dict(m) for m in messages]
 
@@ -222,6 +304,24 @@ class OllamaToolLLM(OllamaLLM):
         # Layer 5: extract_json() for JSON-mode (not tool-calling)
         if is_json and not has_tools and isinstance(result, str):
             result = extract_json(result)
+
+        # Layer 7: mem0 update step returned unusable JSON. Retrying is pointless
+        # (temperature 0 reproduces the same output), so store the facts as new
+        # memories rather than let mem0 drop them. Worst case is a duplicate.
+        if (
+            update_step_facts
+            and is_json
+            and not has_tools
+            and isinstance(result, str)
+            and not self._is_json_valid(result)
+        ):
+            logger.warning(
+                "Ollama returned invalid JSON for mem0's update step "
+                "(done_reason=%s); adding %d extracted fact(s) as new memories",
+                _get(response, "done_reason"),
+                len(update_step_facts),
+            )
+            return _facts_as_add_events(update_step_facts)
 
         # Layer 6: Single retry for JSON-mode (not tool-calling)
         if is_json and not has_tools and isinstance(result, str):

@@ -70,6 +70,10 @@ def build_config() -> tuple[dict[str, Any], list[ProviderInfo], dict[str, Any] |
         if token:
             llm_config["api_key"] = token
     elif llm_provider == "ollama":
+        # Without this, mem0ai's OllamaConfig default (2000) applies. The update
+        # step copies every related existing memory back into its JSON answer
+        # (up to 5 per new fact), which can run past 2000 tokens mid-string.
+        llm_config["max_tokens"] = llm_max_tokens
         llm_config["ollama_base_url"] = _resolve_ollama_url("MEM0_LLM_URL")
 
     # --- Embedder ---

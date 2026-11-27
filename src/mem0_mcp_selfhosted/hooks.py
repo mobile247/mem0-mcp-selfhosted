@@ -69,6 +69,10 @@ def _get_memory():
     register_providers(providers_info)
     # patch_graph_sanitizer() skipped — graph is force-disabled in hooks,
     # so the relationship sanitizer modules are never invoked.
+    if config_dict.get("llm", {}).get("provider") == "ollama":
+        from mem0_mcp_selfhosted.llm_ollama import patch_update_step_capture
+
+        patch_update_step_capture()
 
     from mem0 import Memory
 

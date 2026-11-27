@@ -104,6 +104,7 @@ class TestProviderMatrix:
         if llm_provider == "ollama":
             assert "ollama_base_url" in config_dict["llm"]["config"]
             assert "api_key" not in config_dict["llm"]["config"]
+            assert "max_tokens" in config_dict["llm"]["config"]
         elif llm_provider == "anthropic":
             assert "api_key" in config_dict["llm"]["config"]
             assert "max_tokens" in config_dict["llm"]["config"]

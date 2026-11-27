@@ -268,14 +268,24 @@ class TestBuildConfig:
         assert llm_cfg["api_key"] == "sk-test-token"
         assert llm_cfg["max_tokens"] == 16384
 
-    def test_ollama_config_has_base_url_no_api_key(self):
-        """Ollama LLM config includes ollama_base_url, no api_key or max_tokens."""
+    def test_ollama_config_has_base_url_and_max_tokens_no_api_key(self):
+        """Ollama LLM config includes ollama_base_url and max_tokens, no api_key.
+
+        max_tokens must be passed explicitly: otherwise mem0ai's OllamaConfig
+        default of 2000 truncates the memory-update step's JSON answer.
+        """
         env = {"MEM0_LLM_PROVIDER": "ollama"}
         config_dict, *_ = self._build_with_env(env)
         llm_cfg = config_dict["llm"]["config"]
         assert "ollama_base_url" in llm_cfg
         assert "api_key" not in llm_cfg
-        assert "max_tokens" not in llm_cfg
+        assert llm_cfg["max_tokens"] == 16384
+
+    def test_ollama_config_honors_max_tokens_env(self):
+        """MEM0_LLM_MAX_TOKENS applies to the Ollama main LLM too."""
+        env = {"MEM0_LLM_PROVIDER": "ollama", "MEM0_LLM_MAX_TOKENS": "4096"}
+        config_dict, *_ = self._build_with_env(env)
+        assert config_dict["llm"]["config"]["max_tokens"] == 4096
 
     def test_ollama_default_model(self):
         """Ollama provider defaults to qwen3:14b when MEM0_LLM_MODEL not set."""

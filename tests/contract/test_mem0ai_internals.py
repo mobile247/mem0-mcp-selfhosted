@@ -177,3 +177,61 @@ class TestOllamaLLMInterface:
             "INVARIANT BROKEN: OllamaLLM.__init__ must accept a 'config' parameter. "
             f"Our OllamaToolLLM inherits __init__ from it. Found params: {params}"
         )
+
+
+class TestUpdateStepCapture:
+    """Validate the mem0ai internals patch_update_step_capture() relies on."""
+
+    def test_main_module_imports_get_update_memory_messages(self):
+        """mem0.memory.main looks up get_update_memory_messages as a module global."""
+        try:
+            import mem0.memory.main as mem0_main
+        except ImportError:
+            pytest.skip("mem0ai not installed")
+
+        import inspect
+
+        fn = getattr(mem0_main, "get_update_memory_messages", None)
+        assert fn is not None, (
+            "INVARIANT BROKEN: mem0.memory.main must expose get_update_memory_messages. "
+            "patch_update_step_capture() replaces it to record the update-step facts."
+        )
+        params = list(inspect.signature(fn).parameters)[:3]
+        assert params == [
+            "retrieved_old_memory_dict",
+            "response_content",
+            "custom_update_memory_prompt",
+        ], f"INVARIANT BROKEN: unexpected get_update_memory_messages params {params}"
+
+    def test_update_step_calls_llm_with_single_user_message(self):
+        """Memory._add_to_vector_store sends the update prompt as one user message.
+
+        _take_update_step_facts() identifies the update-step call by matching that
+        single message against the captured prompt.
+        """
+        try:
+            import mem0.memory.main as mem0_main
+        except ImportError:
+            pytest.skip("mem0ai not installed")
+
+        import inspect
+
+        src = inspect.getsource(mem0_main.Memory._add_to_vector_store)
+        assert "get_update_memory_messages(" in src
+        assert 'messages=[{"role": "user", "content": function_calling_prompt}]' in src, (
+            "INVARIANT BROKEN: mem0 no longer sends the update prompt as a single user "
+            "message; the Ollama update-step fallback will silently stop matching."
+        )
+        assert '"ADD"' in src, "INVARIANT BROKEN: mem0 no longer handles ADD events"
+
+    def test_ollama_config_default_max_tokens_is_low(self):
+        """Documents why config.py must pass max_tokens for Ollama explicitly."""
+        try:
+            from mem0.configs.llms.ollama import OllamaConfig
+        except ImportError:
+            pytest.skip("mem0ai not installed")
+
+        assert OllamaConfig().max_tokens <= 4096, (
+            "mem0ai's OllamaConfig default max_tokens changed; revisit the comment in "
+            "config.py (the explicit max_tokens is still correct either way)."
+        )
